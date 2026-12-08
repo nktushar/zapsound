@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderAbstractViewport;
 import 'package:flutter/services.dart';
 import '../models/sound_model.dart';
 import '../services/preferences_service.dart';
@@ -30,6 +31,7 @@ class _SoundPickerScreenState extends State<SoundPickerScreen> {
   String? _playingId;
   bool _customRecorded = false;
   SoundModel? _lockedPick; // last Pro sound previewed by a free user
+  final _chipScroll = ScrollController();
 
   // Custom recordings only exist for the two charger events; the battery-full
   // alert picks from the built-in library.
@@ -49,7 +51,32 @@ class _SoundPickerScreenState extends State<SoundPickerScreen> {
   @override
   void dispose() {
     if (_playingId != null) AudioService.stop();
+    _chipScroll.dispose();
     super.dispose();
+  }
+
+  /// Scrolls the chip row just enough that the tapped chip is fully on screen,
+  /// leaving a margin so the neighbouring chip peeks in. Fully visible chips
+  /// don't move.
+  void _revealChip(BuildContext chipContext) {
+    final box = chipContext.findRenderObject();
+    if (box == null || !_chipScroll.hasClients) return;
+    final viewport = RenderAbstractViewport.of(box);
+    final pos = _chipScroll.position;
+    const margin = 40.0;
+    // Offsets at which the chip's leading edge sits on the viewport's leading
+    // edge (0.0) and its trailing edge on the trailing edge (1.0).
+    final atStart = viewport.getOffsetToReveal(box, 0.0).offset - margin;
+    final atEnd = viewport.getOffsetToReveal(box, 1.0).offset + margin;
+    var target = pos.pixels;
+    if (pos.pixels > atStart) {
+      target = atStart; // cut off (or too close) on the left
+    } else if (pos.pixels < atEnd) {
+      target = atEnd; // cut off (or too close) on the right
+    }
+    target = target.clamp(pos.minScrollExtent, pos.maxScrollExtent);
+    if ((target - pos.pixels).abs() < 0.5) return;
+    _chipScroll.animateTo(target, duration: ZapTheme.medium, curve: ZapTheme.emphasized);
   }
 
   Future<void> _loadCustomRecorded() async {
@@ -228,16 +255,24 @@ class _SoundPickerScreenState extends State<SoundPickerScreen> {
             height: 60,
             color: z.bg,
             child: ListView.separated(
+              controller: _chipScroll,
               scrollDirection: Axis.horizontal,
               padding: const EdgeInsets.symmetric(horizontal: ZapTheme.space4, vertical: 10),
               itemCount: _categories.length,
               separatorBuilder: (_, __) => const SizedBox(width: ZapTheme.space2),
               itemBuilder: (_, i) {
                 final cat = _categories[i];
-                return _FilterChip(
-                  label: cat,
-                  selected: cat == _category,
-                  onTap: () => setState(() => _category = cat),
+                // Builder gives each chip its own context, so _revealChip can
+                // measure the tapped chip rather than the whole list.
+                return Builder(
+                  builder: (chipContext) => _FilterChip(
+                    label: cat,
+                    selected: cat == _category,
+                    onTap: () {
+                      setState(() => _category = cat);
+                      _revealChip(chipContext);
+                    },
+                  ),
                 );
               },
             ),
