@@ -9,8 +9,6 @@ IconData categoryIcon(String category) => switch (category) {
       'Funny' => Icons.sentiment_satisfied_alt_rounded,
       'Gaming' => Icons.sports_esports_outlined,
       'Sci-Fi' => Icons.rocket_launch_outlined,
-      'Retro' => Icons.videogame_asset_outlined,
-      'Chill' => Icons.spa_outlined,
       'Memes' => Icons.whatshot_outlined,
       'Voices' => Icons.record_voice_over_outlined,
       'Laughs' => Icons.emoji_emotions_outlined,
@@ -20,7 +18,6 @@ IconData categoryIcon(String category) => switch (category) {
       'Animals' => Icons.pets_outlined,
       'Cartoon' => Icons.auto_awesome_outlined,
       'Spooky' => Icons.nightlight_outlined,
-      'Action' => Icons.flash_on_outlined,
       'Music' => Icons.piano_outlined,
       'Custom' => Icons.mic_none_rounded,
       _ => Icons.music_note_rounded,
@@ -35,9 +32,9 @@ ZapHue hueForTarget(ZapTokens z, SoundTarget t) => switch (t) {
 
 /// Decorative hue per category (paywall sound chips).
 ZapHue hueForCategory(ZapTokens z, String category) => switch (category) {
-      'Funny' || 'Memes' || 'Farts' || 'Gross' || 'Screams' || 'Action' => z.release,
+      'Funny' || 'Memes' || 'Farts' || 'Gross' || 'Screams' => z.release,
       'Sci-Fi' || 'Classic' || 'Voices' || 'Music' => z.full,
-      'Retro' || 'Gaming' || 'Spooky' => z.guard,
+      'Gaming' || 'Spooky' => z.guard,
       _ => z.charge,
     };
 
