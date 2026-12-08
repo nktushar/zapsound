@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Release builds shrink resources, and the shrinker drops anything it can't see
+  referenced. ZapSoundPlayer looks sounds up by name at runtime
+  (getIdentifier(fileName, "raw", ...)), so without this every catalogue sound
+  except siren.wav is stripped and background charger sounds go silent.
+  This file itself is not packaged into the app.
+-->
+<resources xmlns:tools="http://schemas.android.com/tools"
+    tools:keep="@raw/*" />
