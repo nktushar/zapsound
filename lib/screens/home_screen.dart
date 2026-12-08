@@ -48,7 +48,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
   void initState() {
     super.initState();
     _flowCtrl = AnimationController(vsync: this, duration: const Duration(milliseconds: 2200));
-    _burstCtrl = AnimationController(vsync: this, duration: const Duration(milliseconds: 900));
+    _burstCtrl = AnimationController(vsync: this, duration: const Duration(milliseconds: 1100));
     _load();
     _loadBattery();
     _battTimer = Timer.periodic(const Duration(seconds: 15), (_) => _loadBattery());
@@ -83,8 +83,17 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
   Future<void> _loadBattery() async {
     final batt = await BatteryService.getStatus();
     if (!mounted) return;
+    final was = _batt?.isPluggedIn;
     setState(() => _batt = batt);
     _syncFlow();
+    // A real plug / unplug plays the same wave as tap-to-test.
+    final now = batt?.isPluggedIn;
+    if (was != null && now != null && was != now && _testCharging == null) _playBurst(plugIn: now);
+  }
+
+  void _playBurst({required bool plugIn}) {
+    setState(() => _burstPlugIn = plugIn);
+    if (!MediaQuery.disableAnimationsOf(context)) _burstCtrl.forward(from: 0);
   }
 
   void _syncFlow() {
@@ -104,12 +113,9 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
     HapticFeedback.mediumImpact();
     final plugIn = !_showCharging;
     final seq = ++_testSeq;
-    setState(() {
-      _testCharging = plugIn;
-      _burstPlugIn = plugIn;
-    });
+    setState(() => _testCharging = plugIn);
     _syncFlow();
-    _burstCtrl.forward(from: 0);
+    _playBurst(plugIn: plugIn);
     if (plugIn) {
       await AudioService.onPlugIn();
     } else {
@@ -243,7 +249,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
       final state = b.level >= 100 ? 'Fully charged' : 'Charging';
       return b.plugType.isEmpty ? state : '$state via ${b.plugType}';
     }
-    return 'On battery';
+    return b.level <= 15 ? 'Low battery' : 'On battery';
   }
 
   @override
@@ -309,12 +315,12 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
             ]),
           ),
           SizedBox(
-            height: 184,
+            height: _momentTileHeight(MediaQuery.textScalerOf(context)),
             child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
               Expanded(
                 child: _MomentTile(
                   label: 'When plugged in',
-                  icon: Icons.power_rounded,
+                  connects: true,
                   hue: z.charge,
                   sound: _sound(_plugInId),
                   enabled: _isEnabled,
@@ -327,7 +333,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
               Expanded(
                 child: _MomentTile(
                   label: 'When unplugged',
-                  icon: Icons.power_off_rounded,
+                  connects: false,
                   hue: z.release,
                   sound: _sound(_plugOutId),
                   enabled: _isEnabled,
@@ -413,6 +419,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
                     unlit: z.surfaceHigh,
                     flow: charging ? _flowCtrl.value : null,
                     burst: _burstCtrl.isAnimating ? _burstCtrl.value : null,
+                    burstOut: !_burstPlugIn,
                     burstColor: _burstPlugIn ? z.charge.strong : z.release.strong,
                   ),
                   child: Center(child: _dialCenter(z, level, known, charging)),
@@ -429,7 +436,8 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
 
   Widget _dialCenter(ZapTokens z, int level, bool known, bool charging) {
     final temp = _batt?.temperature ?? -1;
-    final accent = charging ? z.charge.strong : z.inkMuted;
+    final low = known && level <= 15 && !charging && _testCharging == null;
+    final accent = charging ? z.charge.strong : (low ? z.danger : z.inkMuted);
     return Column(mainAxisSize: MainAxisSize.min, children: [
       Row(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
         Text(
@@ -467,17 +475,23 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
 
 /// Instrument-style battery gauge: a ring of tick marks lit up to the battery
 /// level. While charging, a brighter pulse travels through the lit ticks like
-/// current through a wire. [burst] (0→1) draws one expanding ring for
-/// tap-to-test feedback.
+/// current through a wire.
+///
+/// [burst] (0→1) plays the plug moment through the ticks themselves: a wave
+/// in [burstColor] runs once around the ring. Plug in ([burstOut] false) runs
+/// clockwise with ticks surging outward, like current rushing in; unplug runs
+/// counter-clockwise with ticks sinking inward, like it draining away.
 class _DialPainter extends CustomPainter {
   final double progress;
   final Color lit;
   final Color unlit;
   final double? flow;
   final double? burst;
+  final bool burstOut;
   final Color burstColor;
 
   static const _ticks = 60;
+  static const _tail = 0.2; // wave length, as a fraction of the ring
 
   _DialPainter({
     required this.progress,
@@ -485,6 +499,7 @@ class _DialPainter extends CustomPainter {
     required this.unlit,
     required this.flow,
     required this.burst,
+    required this.burstOut,
     required this.burstColor,
   });
 
@@ -494,10 +509,10 @@ class _DialPainter extends CustomPainter {
     final outer = size.width / 2 - 6;
     const len = 15.0;
     final litCount = (progress * _ticks).round();
+    // Wave front position around the ring; overshoots so the tail clears.
+    final front = burst == null ? null : Curves.easeInOutCubic.transform(burst!) * (1 + _tail);
 
-    final paint = Paint()
-      ..strokeCap = StrokeCap.round
-      ..strokeWidth = 4.5;
+    final paint = Paint()..strokeCap = StrokeCap.round;
 
     for (var i = 0; i < _ticks; i++) {
       final a = -math.pi / 2 + 2 * math.pi * i / _ticks;
@@ -512,21 +527,32 @@ class _DialPainter extends CustomPainter {
         final glow = (1 - d / 8).clamp(0.0, 1.0);
         color = Color.lerp(lit.withValues(alpha: 0.45), lit, glow)!;
       }
-      paint.color = color;
-      canvas.drawLine(c + dir * (outer - len), c + dir * outer, paint);
-    }
 
-    final b = burst;
-    if (b != null) {
-      final e = Curves.easeOutCubic.transform(b);
-      canvas.drawCircle(
-        c,
-        outer - len - 10 + 26 * e,
-        Paint()
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 2 + 5 * (1 - b)
-          ..color = burstColor.withValues(alpha: 0.7 * (1 - b)),
-      );
+      var start = outer - len;
+      var end = outer;
+      var width = 4.5;
+      if (front != null) {
+        // Where this tick sits along the wave's path (0 = top).
+        final p = burstOut ? (_ticks - i) % _ticks / _ticks : i / _ticks;
+        final d = front - p;
+        if (d >= 0 && d < _tail) {
+          final k = math.pow(1 - d / _tail, 1.6).toDouble(); // sharp front, soft tail
+          // Head of the wave switches fully to the moment's color (blending
+          // coral into ink reads as muddy brown); the movement tapers instead.
+          if (k > 0.3) color = burstColor;
+          width += 1.5 * k;
+          if (burstOut) {
+            start -= 7 * k;
+            end -= 7 * k;
+          } else {
+            end += 6 * k;
+          }
+        }
+      }
+      paint
+        ..color = color
+        ..strokeWidth = width;
+      canvas.drawLine(c + dir * start, c + dir * end, paint);
     }
   }
 
@@ -537,14 +563,24 @@ class _DialPainter extends CustomPainter {
       o.unlit != unlit ||
       o.flow != flow ||
       o.burst != burst ||
+      o.burstOut != burstOut ||
       o.burstColor != burstColor;
 }
 
+/// 184 at normal text size; grows with the user's font scale so a two-line
+/// name + label never overflow (fixed parts ≈ 100: padding, play button, gaps;
+/// label line ≈ 19 and two name lines ≈ 50 scale with text).
+double _momentTileHeight(TextScaler s) =>
+    math.max(184.0, 100 + 19 * s.scale(13.5) / 13.5 + 50.4 * s.scale(24) / 24);
+
 /// Big colored tile for one charger moment. Tap = change sound,
 /// play button = preview. Turns neutral while charger sounds are off.
+///
+/// Top = which moment (plug glyph + label, fixed position so both tiles line
+/// up); bottom = what plays (sound name, grows upward).
 class _MomentTile extends StatelessWidget {
   final String label;
-  final IconData icon;
+  final bool connects; // true = plug in, false = unplug
   final ZapHue hue;
   final SoundModel sound;
   final bool enabled;
@@ -554,7 +590,7 @@ class _MomentTile extends StatelessWidget {
 
   const _MomentTile({
     required this.label,
-    required this.icon,
+    required this.connects,
     required this.hue,
     required this.sound,
     required this.enabled,
@@ -562,6 +598,8 @@ class _MomentTile extends StatelessWidget {
     required this.onPreview,
     required this.onTap,
   });
+
+  static const _padLeft = 18.0;
 
   @override
   Widget build(BuildContext context) {
@@ -576,11 +614,11 @@ class _MomentTile extends StatelessWidget {
         child: AnimatedContainer(
           duration: ZapTheme.medium,
           curve: ZapTheme.emphasized,
-          padding: const EdgeInsets.fromLTRB(18, 16, 14, 18),
+          padding: const EdgeInsets.fromLTRB(_padLeft, 16, 14, 18),
           decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(ZapTheme.radiusTile)),
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Padding(padding: const EdgeInsets.only(top: 4), child: Icon(icon, size: 26, color: fg)),
+            Row(children: [
+              _PlugGlyph(connects: connects, playing: playing, color: fg, bleed: _padLeft),
               const Spacer(),
               PlayButton(
                 playing: playing,
@@ -590,30 +628,245 @@ class _MomentTile extends StatelessWidget {
                 iconColor: bg,
               ),
             ]),
+            const SizedBox(height: 8),
+            Text(label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                    fontSize: ZapTheme.textSm,
+                    fontWeight: FontWeight.w600,
+                    color: fg.withValues(alpha: 0.75))),
             const Spacer(),
-            Row(children: [
-              Flexible(
-                child: Text(label,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                        fontSize: ZapTheme.textSm,
-                        fontWeight: FontWeight.w600,
-                        color: fg.withValues(alpha: 0.75))),
-              ),
-              if (playing) ...[const SizedBox(width: 6), EqualizerBars(color: fg, size: 12)],
-            ]),
-            const SizedBox(height: 4),
-            Text(
-              sound.name,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: zapDisplay(24, color: fg, height: 1.05),
-            ),
+            _SoundName(sound.name, color: fg),
           ]),
         ),
       ),
     );
   }
+}
+
+/// Side view of a charger cable meeting a socket. Plug in = docked;
+/// unplug = pulled back with the prongs showing. The cable runs in from the
+/// tile's left edge ([bleed] = tile padding). Previewing acts the moment out
+/// once: the plug slides in (or out) with a spark at the instant of contact.
+class _PlugGlyph extends StatefulWidget {
+  final bool connects;
+  final bool playing;
+  final Color color;
+  final double bleed;
+  const _PlugGlyph({required this.connects, required this.playing, required this.color, required this.bleed});
+
+  @override
+  State<_PlugGlyph> createState() => _PlugGlyphState();
+}
+
+class _PlugGlyphState extends State<_PlugGlyph> with SingleTickerProviderStateMixin {
+  // Rests at 1.0 = the moment's final state (docked / pulled out).
+  late final AnimationController _c =
+      AnimationController(vsync: this, duration: const Duration(milliseconds: 900), value: 1);
+
+  @override
+  void didUpdateWidget(_PlugGlyph old) {
+    super.didUpdateWidget(old);
+    if (widget.playing && !old.playing && !MediaQuery.disableAnimationsOf(context)) {
+      _c.forward(from: 0);
+    }
+  }
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => ExcludeSemantics(
+        child: AnimatedBuilder(
+          animation: _c,
+          builder: (_, __) {
+            final t = _c.value;
+            double ease(double a, double b) =>
+                ZapTheme.emphasized.transform(((t - a) / (b - a)).clamp(0.0, 1.0));
+            double pulse(double a, double b) {
+              final u = ((t - a) / (b - a)).clamp(0.0, 1.0);
+              return math.sin(math.pi * u);
+            }
+            // pull: 0 = docked, 1 = fully out. First glide to the "before"
+            // state (no teleport from rest), then act the moment; the spark
+            // peaks as contact is made (plug in) or broken (unplug).
+            final before = Curves.easeInOut.transform((t / 0.25).clamp(0.0, 1.0));
+            final act = ease(0.25, 0.85);
+            final double pull;
+            final double spark;
+            if (widget.connects) {
+              pull = t < 0.25 ? before : 1 - act;
+              spark = pulse(0.42, 0.85);
+            } else {
+              pull = t < 0.25 ? 1 - before : act;
+              spark = pulse(0.22, 0.6);
+            }
+            return CustomPaint(
+              size: const Size(_PlugPainter.width, _PlugPainter.height),
+              painter: _PlugPainter(color: widget.color, pull: pull, spark: spark, bleed: widget.bleed),
+            );
+          },
+        ),
+      );
+}
+
+class _PlugPainter extends CustomPainter {
+  static const width = 64.0;
+  static const height = 28.0;
+  static const _maxGap = 15.0;
+
+  final Color color;
+  final double pull;
+  final double spark;
+  final double bleed;
+  _PlugPainter({required this.color, required this.pull, required this.spark, required this.bleed});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final cy = size.height / 2;
+    final fill = Paint()..color = color;
+
+    // Socket: a wall plate on the right.
+    final socketL = size.width - 7;
+    canvas.drawRRect(
+      RRect.fromLTRBR(socketL, 0, size.width, size.height, const Radius.circular(2.5)),
+      fill,
+    );
+
+    // Plug body + prongs + strain relief, shifted left by the pull gap.
+    final bodyR = socketL - 1.5 - _maxGap * pull;
+    final bodyL = bodyR - 15;
+    canvas.drawRRect(RRect.fromLTRBR(bodyL, cy - 8, bodyR, cy + 8, const Radius.circular(4)), fill);
+    for (final dy in const [-3.6, 3.6]) {
+      canvas.drawRRect(
+        RRect.fromLTRBR(bodyR - 1, cy + dy - 1.3, bodyR + 8.5, cy + dy + 1.3, const Radius.circular(1)),
+        fill,
+      );
+    }
+    canvas.drawRRect(RRect.fromLTRBR(bodyL - 5, cy - 4, bodyL + 1, cy + 4, const Radius.circular(1.5)), fill);
+
+    // Cable: in from the tile's edge, butt end hidden at the edge.
+    canvas.drawLine(
+      Offset(-bleed, cy),
+      Offset(bodyL - 4, cy),
+      Paint()
+        ..color = color
+        ..strokeWidth = 3.4
+        ..strokeCap = StrokeCap.butt,
+    );
+
+    // Spark: short rays above and below the contact point.
+    if (spark > 0.01) {
+      final ray = Paint()
+        ..color = color.withValues(alpha: spark)
+        ..strokeWidth = 2
+        ..strokeCap = StrokeCap.round;
+      final x = socketL - 2.5;
+      for (final dir in const [-1.0, 1.0]) {
+        final o = Offset(x, cy + dir * 10.5);
+        for (final a in const [-2.6, -2.05, -1.55]) {
+          final v = Offset(math.cos(a), math.sin(a) * -dir); // up-left above, down-left below
+          canvas.drawLine(o + v * 2, o + v * (2 + 5.5 * spark), ray);
+        }
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(_PlugPainter o) =>
+      o.color != color || o.pull != pull || o.spark != spark || o.bleed != bleed;
+}
+
+/// Sound name sized to the tile: 24 when it fits; if it needs two lines it
+/// breaks at the most even point (a space or after a hyphen) instead of
+/// wherever the line overflows; it shrinks only when even two lines won't
+/// fit. Re-measures once the runtime-fetched display font arrives.
+class _SoundName extends StatefulWidget {
+  final String name;
+  final Color color;
+  const _SoundName(this.name, {required this.color});
+
+  @override
+  State<_SoundName> createState() => _SoundNameState();
+}
+
+class _SoundNameState extends State<_SoundName> {
+  static const _max = 24.0;
+  static const _min = 17.0;
+
+  @override
+  void initState() {
+    super.initState();
+    PaintingBinding.instance.systemFonts.addListener(_fontsChanged);
+  }
+
+  @override
+  void dispose() {
+    PaintingBinding.instance.systemFonts.removeListener(_fontsChanged);
+    super.dispose();
+  }
+
+  void _fontsChanged() {
+    if (mounted) setState(() {});
+  }
+
+  TextStyle _style(double size) => zapDisplay(size, color: widget.color, height: 1.05);
+
+  /// Returns the size and the text (with an explicit '\n' when split).
+  (double, String) _fit(double maxW, TextScaler scaler, TextDirection dir) {
+    final name = widget.name;
+    final painter = TextPainter(textDirection: dir, textScaler: scaler, maxLines: 1);
+    double w(String s, TextStyle st) {
+      painter.text = TextSpan(text: s, style: st);
+      painter.layout();
+      return painter.width;
+    }
+
+    // Break candidates: drop a space, or keep a hyphen on the first line.
+    final breaks = <(String, String)>[
+      for (var i = 0; i < name.length; i++)
+        if (name[i] == ' ')
+          (name.substring(0, i), name.substring(i + 1))
+        else if (name[i] == '-' && i < name.length - 1)
+          (name.substring(0, i + 1), name.substring(i + 1)),
+    ];
+
+    try {
+      for (var size = _max; size >= _min; size--) {
+        final st = _style(size);
+        if (w(name, st) <= maxW) return (size, name);
+        (String, String)? best;
+        var bestW = double.infinity;
+        for (final b in breaks) {
+          final longest = math.max(w(b.$1, st), w(b.$2, st));
+          if (longest <= maxW && longest < bestW) {
+            best = b;
+            bestW = longest;
+          }
+        }
+        if (best != null) return (size, '${best.$1}\n${best.$2}');
+      }
+      return (_min, name);
+    } finally {
+      painter.dispose();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(builder: (context, c) {
+        final (size, text) = _fit(c.maxWidth, MediaQuery.textScalerOf(context), Directionality.of(context));
+        return Text(
+          text,
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+          softWrap: true,
+          style: _style(size),
+        );
+      });
 }
 
 /// Inverted ink card advertising Pro. The four dots are the moment colors —
